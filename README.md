@@ -4,7 +4,7 @@ A capture-the-flag game you play over the club network from your terminal.
 
 Everyone runs the game in a **Docker container** on their own VM and picks a secret 4-digit code. That code is your flag. You defend it while you try to crack everyone else's. The host runs a live scoreboard.
 
-The real point is learning Docker: installing it, getting an image, and running, checking, and replacing containers. You'll type every one of those commands during the game.
+The real point is learning Docker: installing it, getting an image, and running, checking, and replacing containers. Each step below explains what its commands do and why.
 
 ---
 
@@ -23,6 +23,20 @@ The real point is learning Docker: installing it, getting an image, and running,
 - **Points:** fewer guesses means more points. 1 guess = 100, 6 guesses = 50, 10 or more = 10.
 - **No spamming:** after 10 wrong guesses in a row you get kicked and have to wait 30 seconds before you can try that player again. Your guess count keeps going, so spamming only costs you points.
 - **Got cracked?** Change your code (see [Got cracked?](#got-cracked-change-your-code)). Everyone can then earn points from you again, including the person who just cracked you.
+
+---
+
+## Setup: run the script (every VM, Ubuntu 26.04)
+
+Use `setup.sh` to get your VM ready. It installs Docker and builds the `easyctf` image, which is Step 1 and Way A of Step 2 below:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ikea48/EasyCTF/main/setup.sh | bash
+newgrp docker
+```
+It asks for your password for `sudo`. `newgrp docker` lets you use `docker` without `sudo` (or log out and back in instead). Then carry on from **Step 3** (host) or **Step 4** (players).
+
+> **Steps 1 and 2 are for learning.** They walk through each command the script runs and what it does. Read them to see what happened on your VM. You don't need to type them as well.
 
 ---
 
