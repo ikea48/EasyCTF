@@ -30,9 +30,9 @@ The real point is learning Docker: installing it, getting an image, and running,
 
 ```bash
 sudo apt update
-sudo apt install -y docker.io docker-buildx git
+sudo apt install -y docker.io docker-buildx git util-linux-extra
 ```
-Installs Docker, its image builder, and git.
+Installs Docker, its image builder, git, and `util-linux-extra` (provides `newgrp`, used below).
 
 ```bash
 sudo usermod -aG docker $USER
