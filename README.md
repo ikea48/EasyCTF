@@ -211,6 +211,6 @@ Reusing an old code doesn't help you: anyone who cracked it before won't score a
   3. Check both appear on the board with their real `192.168…` addresses, not `172.17…`.
   4. Crack VM 3's flag from VM 2 with `play`, and check the board gives the points.
   5. Type 10 wrong guesses and check you get the cooldown.
-- **One-time step after the first publish:** GitHub keeps new packages private. Go to your GitHub profile, then **Packages**, then **easyctf**, then **Package settings**, then **Change visibility**, and choose **Public**. Until you do, `docker pull` fails for students.
+- The published image copies this repo's visibility, so while the repo is public, students can `docker pull` it without logging in. If `docker pull` ever says "denied", open your GitHub profile, go to **Packages** → **easyctf** → **Package settings** → **Change visibility**, and choose **Public**.
 - Tests: `python3 easyctf.py selftest` checks the game rules. `python3 smoke_test.py` plays a real game over the network on one machine (needs ports 9000 and 9100 free).
 - All the game code is in `easyctf.py`.
