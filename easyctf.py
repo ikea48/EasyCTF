@@ -7,15 +7,22 @@ One script, several jobs (the Docker image links `play` and `scoreboard` to it):
   scoreboard           the host's live scoreboard
   easyctf selftest     quick sanity check
 """
+import math
 import os
 import re
+import socket
+import socketserver
 import sys
 import threading
+import time
 from collections import Counter
 
 FLAG_PORT = 9000
 BOARD_PORT = 9100
 ONLINE_FOR = 45  # seconds since last heartbeat that still counts as online
+HEARTBEAT = 15
+MAX_WRONG = 10  # wrong guesses per connection before the cooldown
+COOLDOWN = 30
 
 
 def hint(secret, guess):
@@ -90,6 +97,181 @@ class Scoreboard:
             return "\n".join(out)
 
 
+def ask(host, line):
+    """Send one request to the scoreboard and return its reply lines."""
+    with socket.create_connection((host, BOARD_PORT), timeout=5) as s:
+        s.sendall(f"{line}\n".encode())
+        s.shutdown(socket.SHUT_WR)
+        return s.makefile(encoding="utf-8", errors="replace").read().splitlines()
+
+
+def serve(port, handle, timeout):
+    """Run handle(ip, rfile, wfile) for every connection, one thread each."""
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            try:
+                handle(self.client_address[0], self.rfile, self.wfile)
+            except OSError:
+                pass  # they hung up or went idle
+
+    Handler.timeout = timeout
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    socketserver.ThreadingTCPServer.daemon_threads = True
+    socketserver.ThreadingTCPServer(("", port), Handler).serve_forever()
+
+
+def scoreboard():
+    board = Scoreboard()
+
+    def handle(ip, rfile, wfile):
+        words = rfile.readline(200).decode("utf-8", "replace").split()
+        wfile.write((board.request(ip, words, time.time()) + "\n").encode())
+
+    def draw():
+        while True:
+            print("\033[2J\033[H" + board.render(time.time()), flush=True)
+            time.sleep(2)
+
+    threading.Thread(target=draw, daemon=True).start()
+    serve(BOARD_PORT, handle, timeout=5)
+
+
+def server():
+    name = os.environ.get("NAME", "").strip().lower()
+    secret = os.environ.get("SECRET", "").strip()
+    board = os.environ.get("SCOREBOARD", "").strip()
+    if not valid_name(name):
+        return "NAME must be 1-12 characters: a-z, 0-9, _ or -    e.g.  -e NAME=alex"
+    if not valid_secret(secret):
+        return "SECRET must be exactly 4 digits    e.g.  -e SECRET=4213"
+    flag = f"EASYCTF{{{name}-{secret}}}"
+    lock = threading.Lock()
+    tries = Counter()  # attacker -> guesses so far (survives reconnects)
+    captured = set()  # attackers who already have this flag
+    cooldown = {}  # ip -> time they may reconnect
+
+    def handle(ip, rfile, wfile):
+        def say(text, end="\n"):
+            wfile.write((text + end).encode())
+
+        say(f"EasyCTF: you're attacking {name}'s flag. Crack the 4-digit code!")
+        say("name> ", end="")
+        attacker = rfile.readline(100).decode("utf-8", "replace").strip().lower()
+        # Checked after reading the name: hanging up on unread input resets the
+        # connection, and the client may never see this message.
+        wait = cooldown.get(ip, 0) - time.time()
+        if wait > 0:
+            return say(f"Cooling down, try again in {math.ceil(wait)}s.")
+        if not valid_name(attacker):
+            return say("Names are 1-12 characters: a-z, 0-9, _ or -")
+        if attacker == name:
+            return say("You can't attack yourself!")
+        if attacker in captured:
+            return say("You already captured this flag.")
+        wrong = 0
+        while True:
+            say("guess> ", end="")
+            line = rfile.readline(100)
+            if not line:
+                return
+            guess = line.decode("utf-8", "replace").strip()
+            if not valid_secret(guess):
+                say("  Enter exactly 4 digits.")
+                continue
+            with lock:
+                if attacker in captured:  # cracked it on another connection meanwhile
+                    return say("You already captured this flag.")
+                tries[attacker] += 1
+                n = tries[attacker]
+                if guess == secret:
+                    captured.add(attacker)
+            if guess == secret:
+                say(f"  FLAG CAPTURED! {flag}  ({n} guesses, +{points(n)} points)")
+                print(f"{attacker} cracked your flag in {n} guesses!", flush=True)
+                if board:
+                    try:
+                        reply = ask(board, f"CAPTURE {attacker} {name} {n} {flag}")
+                    except OSError:
+                        reply = ["the scoreboard is unreachable"]
+                    if reply != ["OK"]:
+                        print(f"  (not scored: {' '.join(reply)})", flush=True)
+                return
+            right, spot = hint(secret, guess)
+            say(f"  {right} right digit(s), {spot} in the right spot")
+            wrong += 1
+            if wrong >= MAX_WRONG:
+                cooldown[ip] = time.time() + COOLDOWN
+                return say(f"Too many guesses - cooling down for {COOLDOWN}s.")
+
+    def heartbeat():
+        status = None
+        while True:
+            try:
+                reply = ask(board, f"REGISTER {name}")
+                if reply != ["OK"]:
+                    print(f"The scoreboard said: {' '.join(reply) or 'nothing'}", flush=True)
+                    os._exit(1)
+                new = f"Registered with the scoreboard at {board}."
+            except OSError:
+                new = f"Can't reach the scoreboard at {board} - still trying. Is SCOREBOARD right?"
+            if new != status:  # only log changes, not every heartbeat
+                print(new, flush=True)
+                status = new
+            time.sleep(HEARTBEAT)
+
+    print(f"EasyCTF flag server for '{name}' listening on port {FLAG_PORT}.", flush=True)
+    if board:
+        threading.Thread(target=heartbeat, daemon=True).start()
+    else:
+        print("No SCOREBOARD set - playing without scores.", flush=True)
+    serve(FLAG_PORT, handle, timeout=600)
+
+
+def play(ip=None):
+    try:
+        import readline  # noqa: F401  arrow keys and history for input()
+    except ImportError:
+        pass  # not on Windows
+    me = os.environ.get("NAME", "").strip().lower()
+    board = os.environ.get("SCOREBOARD", "").strip()
+    if not ip:
+        if not board:
+            return "No SCOREBOARD set. Use:  play <ip>"
+        try:
+            lines = ask(board, "LIST")
+        except OSError:
+            return f"Can't reach the scoreboard at {board}."
+        players = [p for p in (line.split() for line in lines) if len(p) == 2 and p[0] != me]
+        if not players:
+            return "Nobody else is online yet - try again in a minute."
+        for i, (who, addr) in enumerate(players, 1):
+            print(f"  {i}) {who:<12} {addr}")
+        choice = input("Attack who? ").strip()
+        if not choice.isdigit() or not 1 <= int(choice) <= len(players):
+            return "Pick one of the numbers."
+        ip = players[int(choice) - 1][1]
+    try:
+        sock = socket.create_connection((ip, FLAG_PORT), timeout=5)
+    except OSError:
+        return f"Can't reach {ip}:{FLAG_PORT} - is their container running with -p 9000:9000?"
+    with sock:
+        sock.settimeout(None)
+        sock.sendall(f"{me}\n".encode())  # answers the name> prompt for you
+        incoming = sock.makefile(encoding="utf-8", errors="replace", newline="")
+        buf = ""
+        while ch := incoming.read(1):
+            buf += ch
+            if buf == "name> ":
+                buf = ""
+            elif buf == "guess> ":
+                sock.sendall(f"{input(buf)}\n".encode())
+                buf = ""
+            elif ch == "\n":
+                print(buf, end="")
+                buf = ""
+        print(buf, end="")
+
+
 def selftest():
     assert hint("4213", "1234") == (4, 1)
     assert hint("1122", "1222") == (3, 3)
@@ -114,7 +296,7 @@ def selftest():
     print("selftest OK")
 
 
-COMMANDS = {"selftest": selftest}
+COMMANDS = {"server": server, "play": play, "scoreboard": scoreboard, "selftest": selftest}
 
 
 def main():
@@ -123,7 +305,10 @@ def main():
         cmd, args = (args[0], args[1:]) if args else ("server", [])
     if cmd not in COMMANDS:
         sys.exit(__doc__)
-    sys.exit(COMMANDS[cmd](*args))
+    try:
+        sys.exit(COMMANDS[cmd](*args))
+    except (KeyboardInterrupt, EOFError):  # Ctrl-C / Ctrl-D
+        print()
 
 
 if __name__ == "__main__":
