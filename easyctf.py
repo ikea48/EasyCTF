@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 FLAG_PORT = 9000
 BOARD_PORT = 9100
@@ -28,6 +28,9 @@ ONLINE_FOR = 45  # seconds since last heartbeat that still counts as online
 HEARTBEAT = 15
 MAX_WRONG = 10  # wrong guesses per connection before the cooldown
 COOLDOWN = 30
+
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer.daemon_threads = True
 
 
 def hint(secret, guess):
@@ -181,8 +184,6 @@ def serve(port, handle, timeout):
                 pass  # they hung up or went idle
 
     Handler.timeout = timeout
-    socketserver.ThreadingTCPServer.allow_reuse_address = True
-    socketserver.ThreadingTCPServer.daemon_threads = True
     socketserver.ThreadingTCPServer(("", port), Handler).serve_forever()
 
 
@@ -211,8 +212,9 @@ def scoreboard():
             pass  # would scribble over the terminal board
 
     threading.Thread(target=draw, daemon=True).start()
-    # Built inside the thread: its startup does a reverse-DNS lookup that can take seconds.
-    threading.Thread(target=lambda: ThreadingHTTPServer(("", WEB_PORT), Web).serve_forever(), daemon=True).start()
+    # A plain TCP server, not HTTPServer: that one does a reverse-DNS lookup on startup that can take seconds.
+    web = socketserver.ThreadingTCPServer(("", WEB_PORT), Web)  # bound before the board, so it's up first
+    threading.Thread(target=web.serve_forever, daemon=True).start()
     serve(BOARD_PORT, handle, timeout=5)
 
 
