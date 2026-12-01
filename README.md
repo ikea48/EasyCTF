@@ -90,10 +90,15 @@ The first address (something like `192.168.1.10`) is the one you want.
 Start the scoreboard:
 
 ```bash
-docker run -dit --name scoreboard -p 9100:9100 easyctf scoreboard
+docker run -dit --name scoreboard -p 9100:9100 -p 127.0.0.1:8080:8080 easyctf scoreboard
 ```
+`-p 9100:9100` lets players' flags report in. `-p 127.0.0.1:8080:8080` publishes the web page on this VM only, so players can't open it.
 
-Watch it (put this on the projector):
+Open **http://localhost:8080** in a browser on the scoreboard VM and put it on the projector. It updates by itself every 2 seconds.
+
+> No browser on that VM? From your own computer run `ssh -L 8080:localhost:8080 <user>@<scoreboard-ip>`, then open http://localhost:8080 there.
+
+You can also watch it in the terminal:
 
 ```bash
 docker attach scoreboard
@@ -107,22 +112,38 @@ docker attach scoreboard
 
 ## Step 4 (players): Run your flag
 
-Replace the name, code, and IP with your own:
-
 ```bash
-docker run -d --name easyctf -p 9000:9000 -e NAME=alex -e SECRET=4213 -e SCOREBOARD=192.168.1.10 easyctf
+docker run -it --name easyctf -p 9000:9000 easyctf
 ```
+
+It asks you three questions:
+
+```
+  EasyCTF - set up your flag
+
+  Your player name: alex
+  Your secret 4-digit code: 4213
+  Scoreboard IP (it's on the board): 192.168.1.10
+```
+
+- **Name:** 1–12 characters, made of `a-z`, `0-9`, `_` or `-`
+- **Code:** exactly 4 digits. Keep it quiet!
+- **Scoreboard IP:** the host's IP address from the board
+
+If an answer isn't allowed, it tells you why and asks again.
+
+When it says `All set`, **press `Ctrl-P` then `Ctrl-Q`**. Your flag keeps running in the background and you get your terminal back. **Don't press `Ctrl-C`.** That stops your flag.
 
 | Part | What it does |
 |---|---|
 | `docker run` | Creates and starts a container from an image |
-| `-d` | Runs it in the background ("detached") so you get your terminal back |
+| `-it` | Interactive, with a terminal, so you can answer the questions |
 | `--name easyctf` | Names the container so you can refer to it later |
 | `-p 9000:9000` | Opens port 9000 on your VM and connects it to the container. Without this nobody can reach your flag. |
-| `-e NAME=alex` | Your player name: 1–12 characters, made of `a-z`, `0-9`, `_` or `-` |
-| `-e SECRET=4213` | Your secret 4-digit code. Keep it quiet! |
-| `-e SCOREBOARD=...` | The host's IP address from the board |
 | `easyctf` | The image to run |
+
+> **Skip the questions:** pass the answers as environment variables with `-e`, and use `-d` (detached) to start it straight in the background:
+> `docker run -d --name easyctf -p 9000:9000 -e NAME=alex -e SECRET=4213 -e SCOREBOARD=192.168.1.10 easyctf`
 
 Check it's running:
 
@@ -159,11 +180,11 @@ The only way to change your code is to replace your container:
 
 ```bash
 docker rm -f easyctf
-docker run -d --name easyctf -p 9000:9000 -e NAME=alex -e SECRET=8051 -e SCOREBOARD=192.168.1.10 easyctf
+docker run -it --name easyctf -p 9000:9000 easyctf
 ```
-`docker rm -f` stops and deletes the container (`-f` = force, even while it's running). Then you run a fresh one with a new `SECRET`.
+`docker rm -f` stops and deletes the container (`-f` = force, even while it's running). Then you run a fresh one and answer the questions again with a new code. Remember `Ctrl-P` then `Ctrl-Q` at the end.
 
-Tip: press the **up arrow** to bring back your last `docker run` command, then just edit the code.
+Tip: press the **up arrow** to bring back your earlier commands instead of retyping them.
 
 Reusing an old code doesn't help you: anyone who cracked it before won't score again, but they already know it!
 
@@ -174,10 +195,11 @@ Reusing an old code doesn't help you: anyone who cracked it before won't score a
 | Problem | Fix |
 |---|---|
 | `permission denied ... docker.sock` | Run `newgrp docker`, or log out and back in (Step 1). |
-| Your container isn't in `docker ps` | It stopped. Run `docker ps -a` to see stopped ones too, then `docker logs easyctf` to see why (bad `NAME` or `SECRET`, or your name is already taken). Fix it, then `docker rm easyctf` and run again. |
+| Your container isn't in `docker ps` | It stopped. Run `docker ps -a` to see stopped ones too, then `docker logs easyctf` to see why (you pressed `Ctrl-C`, or your name is already taken). Then `docker rm easyctf` and run again. |
+| It didn't ask any questions | You left out `-it`. Run `docker rm -f easyctf` and try again with `docker run -it ...`. |
 | `The container name "/easyctf" is already in use` | You already have one. Run `docker rm -f easyctf` first. |
 | `port is already allocated` | Something on your VM is already using port 9000, probably an old flag container. Check `docker ps`. |
-| Logs say `Can't reach the scoreboard` | Wrong `SCOREBOARD` IP, or the host hasn't started it yet. Your container keeps retrying, so no need to restart if the host just wasn't ready. |
+| Logs say `Can't reach the scoreboard` | Wrong scoreboard IP, or the host hasn't started it yet. Your container keeps retrying, so no need to restart if the host just wasn't ready. |
 | `play` says `Can't reach ... :9000` | That player forgot `-p 9000:9000`, or their container is stopped. |
 | `play` says `Nobody else is online yet` | Wait a moment. Players show up within 15 seconds of starting their container. |
 
@@ -196,6 +218,7 @@ Reusing an old code doesn't help you: anyone who cracked it before won't score a
 | `docker ps -a` | List all containers, including stopped ones |
 | `docker logs <container>` | See what a container printed |
 | `docker exec -it <container> <command>` | Run a command inside a running container |
+| `docker run -it ...` | Start a new container you can type into (`Ctrl-P`, `Ctrl-Q` to leave it running) |
 | `docker attach <container>` | Connect your screen to a container (`Ctrl-P`, `Ctrl-Q` to leave) |
 | `docker stop <container>` / `docker start <container>` | Stop / start a container |
 | `docker rm -f <container>` | Stop and delete a container |
@@ -208,9 +231,9 @@ Reusing an old code doesn't help you: anyone who cracked it before won't score a
 - **Before the first club night, do a real run on the VMs.** The automated tests run on one machine without Docker, so these steps are the only check of the real network:
   1. Start the scoreboard on VM 1.
   2. Start flags on VMs 2 and 3.
-  3. Check both appear on the board with their real `192.168…` addresses, not `172.17…`.
-  4. Crack VM 3's flag from VM 2 with `play`, and check the board gives the points.
+  3. Check both appear on the board with their real `192.168…` addresses, not `172.17…`. Start one with the questions (`-it`) and one with `-e`.
+  4. Crack VM 3's flag from VM 2 with `play`, and check the web page at http://localhost:8080 gives the points. Check that http://<scoreboard-ip>:8080 does **not** open from a player VM.
   5. Type 10 wrong guesses and check you get the cooldown.
 - The published image copies this repo's visibility, so while the repo is public, students can `docker pull` it without logging in. If `docker pull` ever says "denied", open your GitHub profile, go to **Packages** → **easyctf** → **Package settings** → **Change visibility**, and choose **Public**.
-- Tests: `python3 easyctf.py selftest` checks the game rules. `python3 smoke_test.py` plays a real game over the network on one machine (needs ports 9000 and 9100 free).
+- Tests: `python3 easyctf.py selftest` checks the game rules. `python3 smoke_test.py` plays a real game over the network on one machine (needs ports 8080, 9000 and 9100 free).
 - All the game code is in `easyctf.py`.

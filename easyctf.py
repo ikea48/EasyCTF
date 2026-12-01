@@ -4,9 +4,10 @@
 One script, several jobs (the Docker image links `play` and `scoreboard` to it):
   easyctf              run your flag server (the container's default)
   play [ip]            attack someone's flag
-  scoreboard           the host's live scoreboard
+  scoreboard           the host's live scoreboard (also a web page on port 8080)
   easyctf selftest     quick sanity check
 """
+import html
 import math
 import os
 import re
@@ -17,9 +18,12 @@ import sys
 import threading
 import time
 from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FLAG_PORT = 9000
 BOARD_PORT = 9100
+WEB_PORT = 8080  # the host's browser view of the scoreboard
+SAVED = "/tmp/easyctf-player"  # answers from the setup questions, for `play`
 ONLINE_FOR = 45  # seconds since last heartbeat that still counts as online
 HEARTBEAT = 15
 MAX_WRONG = 10  # wrong guesses per connection before the cooldown
@@ -91,7 +95,7 @@ class Scoreboard:
             room = max(1, rows - 6 - len(feed))  # minus title, blanks, header, LIVE, cursor line
             out = [f" EASYCTF SCOREBOARD{online:>24} online", ""]
             if not ranked:
-                out.append(" Waiting for players... tell them this VM's IP for SCOREBOARD=")
+                out.append(" Waiting for players... tell them this VM's IP address.")
             else:
                 out.append(f" {'#':>2}  {'PLAYER':<12}  ONLINE  CAPTURES  CRACKED  POINTS")
                 shown = ranked if len(ranked) <= room else ranked[:room - 1]
@@ -102,6 +106,54 @@ class Scoreboard:
                     out.append(f" ... and {len(ranked) - len(shown)} more")
             out += ["", " LIVE"] + [f" {e}" for e in feed]
             return "\n".join(out)
+
+    def html(self, now):
+        """The web page's board: everyone ranked, newest captures first."""
+        with self.lock:
+            ranked = sorted(self.players.items(), key=lambda kv: (-kv[1]["points"], kv[0]))
+            online = sum(now - p["seen"] < ONLINE_FOR for p in self.players.values())
+            rows = "".join(
+                f'<tr><td class="num">{i}</td><td>{html.escape(n)}</td>'
+                f'<td class="{"on" if now - p["seen"] < ONLINE_FOR else "off"}">●</td>'
+                f'<td class="num">{p["captures"]}</td><td class="num">{p["cracked"]}</td><td class="num pts">{p["points"]}</td></tr>'
+                for i, (n, p) in enumerate(ranked, 1))
+            feed = "".join(f"<li>{html.escape(e)}</li>" for e in reversed(self.feed[-8:]))
+        table = ('<table><tr><th class="num">#</th><th>Player</th><th>Online</th><th class="num">Captures</th>'
+                 f'<th class="num">Cracked</th><th class="num">Points</th></tr>{rows}</table>' if rows
+                 else '<p class="dim">Waiting for players... tell them this VM\'s IP address.</p>')
+        return (f'<header><h1>EASY<span>CTF</span></h1><div class="dim">{online} online</div></header>{table}'
+                f'<h2>Live</h2><ul>{feed or "<li class=dim>No captures yet.</li>"}</ul>')
+
+
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EasyCTF Scoreboard</title>
+<style>
+:root { color-scheme: dark; --bg: #0b0f14; --line: #1f2a37; --text: #e6edf3; --dim: #7d8b99; --accent: #3fb950; --gold: #f2cc60; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 20px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+main { max-width: 960px; margin: 0 auto; padding: 32px 16px; }
+header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 16px; }
+h1 { margin: 0; font-size: clamp(32px, 6vw, 56px); letter-spacing: .08em; }
+h1 span, .on { color: var(--accent); }
+h2 { margin: 40px 0 8px; font-size: 14px; color: var(--dim); text-transform: uppercase; letter-spacing: .15em; }
+.dim, .off { color: var(--dim); }
+table { width: 100%; border-collapse: collapse; margin-top: 24px; font-variant-numeric: tabular-nums; }
+th { padding: 8px; text-align: left; font-size: 14px; font-weight: normal; color: var(--dim); text-transform: uppercase; letter-spacing: .1em; }
+td { padding: 12px 8px; border-top: 1px solid var(--line); }
+.num { text-align: right; }
+.pts { font-weight: bold; }
+tr:nth-child(2) td { color: var(--gold); }
+ul { margin: 0; padding: 0; list-style: none; }
+li { padding: 6px 0; }
+</style></head>
+<body><main id="board" class="dim">Loading...</main>
+<script>
+async function tick() {
+  try { document.getElementById("board").innerHTML = await (await fetch("board")).text(); } catch (e) {}
+}
+tick(); setInterval(tick, 2000);
+</script></body></html>
+"""
 
 
 def connect(host, port):
@@ -146,14 +198,41 @@ def scoreboard():
             print("\033[2J\033[H" + board.render(time.time(), shutil.get_terminal_size().lines), flush=True)
             time.sleep(2)
 
+    class Web(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = (board.html(time.time()) if self.path == "/board" else PAGE).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass  # would scribble over the terminal board
+
     threading.Thread(target=draw, daemon=True).start()
+    # Built inside the thread: its startup does a reverse-DNS lookup that can take seconds.
+    threading.Thread(target=lambda: ThreadingHTTPServer(("", WEB_PORT), Web).serve_forever(), daemon=True).start()
     serve(BOARD_PORT, handle, timeout=5)
 
 
+def setting(key, question, ok, rule):
+    """The -e value if it's good, else ask in the terminal (docker run -it) until it is."""
+    value = os.environ.get(key, "").strip()
+    while sys.stdin.isatty() and not ok(value):
+        value = input(question).strip()
+        if not ok(value):
+            print(f"    {rule}")
+    return value
+
+
 def server():
-    name = os.environ.get("NAME", "").strip().lower()
-    secret = os.environ.get("SECRET", "").strip()
-    board = os.environ.get("SCOREBOARD", "").strip()
+    asking = sys.stdin.isatty()
+    if asking:
+        print("\n  EasyCTF - set up your flag\n")
+    name = setting("NAME", "  Your player name: ", lambda s: valid_name(s.lower()), "1-12 characters: a-z, 0-9, _ or -").lower()
+    secret = setting("SECRET", "  Your secret 4-digit code: ", valid_secret, "Exactly 4 digits, like 4213")
+    board = setting("SCOREBOARD", "  Scoreboard IP (it's on the board): ", bool, "Type the host's IP, like 192.168.1.10")
     if not valid_name(name):
         return "NAME must be 1-12 characters: a-z, 0-9, _ or -    e.g.  -e NAME=alex"
     if not valid_secret(secret):
@@ -233,6 +312,11 @@ def server():
                 status = new
             time.sleep(HEARTBEAT)
 
+    if asking:
+        with open(SAVED, "w") as f:  # `docker exec ... play` doesn't see what was typed here
+            f.write(f"{name} {board}")
+        print(f"\n  All set, {name}! To leave your flag running in the background,")
+        print("  press Ctrl-P then Ctrl-Q. (Ctrl-C stops your flag.)\n")
     print(f"EasyCTF flag server for '{name}' listening on port {FLAG_PORT}.", flush=True)
     if board:
         threading.Thread(target=heartbeat, daemon=True).start()
@@ -246,8 +330,12 @@ def play(ip=None, *_):  # ignores a port typed after the IP, as in `nc <ip> 9000
         import readline  # noqa: F401  arrow keys and history for input()
     except ImportError:
         pass  # not on Windows
-    me = os.environ.get("NAME", "").strip().lower()
-    board = os.environ.get("SCOREBOARD", "").strip()
+    try:
+        saved_name, saved_board = open(SAVED).read().split()
+    except (OSError, ValueError):
+        saved_name = saved_board = ""
+    me = (os.environ.get("NAME") or saved_name).strip().lower()
+    board = (os.environ.get("SCOREBOARD") or saved_board).strip()
     if not ip:
         if not board:
             return "No SCOREBOARD set. Use:  play <ip>"
@@ -312,6 +400,7 @@ def selftest():
     assert b.request("10.0.0.9", ["REGISTER", "alex"], 100) == "OK"  # stale name can be reclaimed
     assert b.request("10.0.0.9", ["BOGUS"], 100).startswith("ERR")
     assert "alex cracked jordan's flag in 6 guesses (+50)" in b.render(100)
+    assert "alex cracked jordan&#x27;s flag in 6 guesses (+50)" in b.html(100) and "<td>jordan</td>" in b.html(100)
     big = Scoreboard()  # 30 players on a 24-row console: the title must not scroll away
     for i in range(30):
         big.request(f"10.1.0.{i}", ["REGISTER", f"p{i}"], 0)
