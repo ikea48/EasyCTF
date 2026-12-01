@@ -3,6 +3,7 @@ name: Publish image
 on:
   push:
     branches: [main]
+  pull_request:  # build and test only, so a broken image never reaches main
   workflow_dispatch:
 
 permissions:
@@ -15,9 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 smoke_test.py
-      # The same Docker commands students learn: log in, build, push.
-      - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      # The same Docker commands students learn: build, run, log in, push.
       - run: docker build -t ghcr.io/ikea48/easyctf:latest .
       # The `play` link inside the image works (it complains there's no SCOREBOARD).
       - run: docker run --rm ghcr.io/ikea48/easyctf:latest play 2>&1 | grep "No SCOREBOARD set"
-      - run: docker push ghcr.io/ikea48/easyctf:latest
+      - if: github.event_name != 'pull_request'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - if: github.event_name != 'pull_request'
+        run: docker push ghcr.io/ikea48/easyctf:latest

@@ -10,6 +10,7 @@ One script, several jobs (the Docker image links `play` and `scoreboard` to it):
 import math
 import os
 import re
+import shutil
 import socket
 import socketserver
 import sys
@@ -81,25 +82,38 @@ class Scoreboard:
                     return "\n".join(online + ["END"])
             return "ERR bad request"
 
-    def render(self, now):
+    def render(self, now, rows=24):
+        """The screen, at most rows-1 lines so the top never scrolls off a small console."""
         with self.lock:
-            rows = sorted(self.players.items(), key=lambda kv: (-kv[1]["points"], kv[0]))
+            ranked = sorted(self.players.items(), key=lambda kv: (-kv[1]["points"], kv[0]))
             online = sum(now - p["seen"] < ONLINE_FOR for p in self.players.values())
+            feed = self.feed[-5:]
+            room = max(1, rows - 6 - len(feed))  # minus title, blanks, header, LIVE, cursor line
             out = [f" EASYCTF SCOREBOARD{online:>24} online", ""]
-            if not rows:
+            if not ranked:
                 out.append(" Waiting for players... tell them this VM's IP for SCOREBOARD=")
             else:
                 out.append(f" {'#':>2}  {'PLAYER':<12}  ONLINE  CAPTURES  CRACKED  POINTS")
-                for i, (name, p) in enumerate(rows, 1):
+                shown = ranked if len(ranked) <= room else ranked[:room - 1]
+                for i, (name, p) in enumerate(shown, 1):
                     dot = "●" if now - p["seen"] < ONLINE_FOR else "○"
                     out.append(f" {i:>2}  {name:<12}    {dot}    {p['captures']:>8}  {p['cracked']:>7}  {p['points']:>6}")
-            out += ["", " LIVE"] + [f" {e}" for e in self.feed[-5:]]
+                if len(shown) < len(ranked):
+                    out.append(f" ... and {len(ranked) - len(shown)} more")
+            out += ["", " LIVE"] + [f" {e}" for e in feed]
             return "\n".join(out)
+
+
+def connect(host, port):
+    try:
+        return socket.create_connection((host, port), timeout=5)
+    except ValueError as e:  # a mangled address like 192.168..10 isn't an OSError
+        raise OSError(f"bad address {host!r}") from e
 
 
 def ask(host, line):
     """Send one request to the scoreboard and return its reply lines."""
-    with socket.create_connection((host, BOARD_PORT), timeout=5) as s:
+    with connect(host, BOARD_PORT) as s:
         s.sendall(f"{line}\n".encode())
         s.shutdown(socket.SHUT_WR)
         return s.makefile(encoding="utf-8", errors="replace").read().splitlines()
@@ -129,7 +143,7 @@ def scoreboard():
 
     def draw():
         while True:
-            print("\033[2J\033[H" + board.render(time.time()), flush=True)
+            print("\033[2J\033[H" + board.render(time.time(), shutil.get_terminal_size().lines), flush=True)
             time.sleep(2)
 
     threading.Thread(target=draw, daemon=True).start()
@@ -227,7 +241,7 @@ def server():
     serve(FLAG_PORT, handle, timeout=600)
 
 
-def play(ip=None):
+def play(ip=None, *_):  # ignores a port typed after the IP, as in `nc <ip> 9000`
     try:
         import readline  # noqa: F401  arrow keys and history for input()
     except ImportError:
@@ -251,7 +265,7 @@ def play(ip=None):
             return "Pick one of the numbers."
         ip = players[int(choice) - 1][1]
     try:
-        sock = socket.create_connection((ip, FLAG_PORT), timeout=5)
+        sock = connect(ip, FLAG_PORT)
     except OSError:
         return f"Can't reach {ip}:{FLAG_PORT} - is their container running with -p 9000:9000?"
     with sock:
@@ -259,18 +273,20 @@ def play(ip=None):
         try:
             sock.sendall(f"{me}\n".encode())  # answers the name> prompt for you
             incoming = sock.makefile(encoding="utf-8", errors="replace", newline="")
-            buf = ""
+            buf, waiting = "", False  # waiting = we sent a guess and heard nothing back yet
             while ch := incoming.read(1):
-                buf += ch
+                buf, waiting = buf + ch, False
                 if buf == "name> ":
                     buf = ""
                 elif buf == "guess> ":
                     sock.sendall(f"{input(buf)}\n".encode())
-                    buf = ""
+                    buf, waiting = "", True
                 elif ch == "\n":
                     print(buf, end="")
                     buf = ""
             print(buf, end="")
+            if waiting:  # the server hung up on a guess instead of answering it
+                raise ConnectionError
         except OSError:  # e.g. they replaced their container mid-game
             return "\nLost the connection - they may have restarted their flag. Run play again."
 
@@ -296,6 +312,11 @@ def selftest():
     assert b.request("10.0.0.9", ["REGISTER", "alex"], 100) == "OK"  # stale name can be reclaimed
     assert b.request("10.0.0.9", ["BOGUS"], 100).startswith("ERR")
     assert "alex cracked jordan's flag in 6 guesses (+50)" in b.render(100)
+    big = Scoreboard()  # 30 players on a 24-row console: the title must not scroll away
+    for i in range(30):
+        big.request(f"10.1.0.{i}", ["REGISTER", f"p{i}"], 0)
+    screen = big.render(0, rows=24).splitlines()
+    assert len(screen) <= 23 and "SCOREBOARD" in screen[0] and " ... and 13 more" in screen, screen
     print("selftest OK")
 
 

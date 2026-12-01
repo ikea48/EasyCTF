@@ -30,7 +30,7 @@ def session(*lines):
 
 def play(stdin, *args, **env):
     r = subprocess.run([sys.executable, os.path.join(HERE, "easyctf.py"), "play", *args], input=stdin,
-                       env=dict(ENV, SCOREBOARD="127.0.0.1", **env), capture_output=True, text=True, encoding="utf-8", timeout=10)
+                       env={**ENV, "SCOREBOARD": "127.0.0.1", **env}, capture_output=True, text=True, encoding="utf-8", timeout=10)
     return r.stdout + r.stderr
 
 
@@ -49,6 +49,13 @@ bad = subprocess.run([sys.executable, os.path.join(HERE, "easyctf.py")], env=dic
                      capture_output=True, text=True)
 assert bad.returncode == 1 and "SECRET" in bad.stdout + bad.stderr, bad
 
+# A typo in SCOREBOARD gets the friendly warning in `docker logs`, not a traceback.
+typo = start("server", NAME="jordan", SECRET="4213", SCOREBOARD="192.168..10")
+time.sleep(1)
+typo.terminate()
+log = typo.communicate()[0]
+assert "Can't reach the scoreboard" in log and "Traceback" not in log, log
+
 board = start("scoreboard")
 server = start("server", NAME="Jordan", SECRET="4213", SCOREBOARD="127.0.0.1")
 try:
@@ -59,7 +66,8 @@ try:
     assert "Enter exactly 4 digits." in out, out
     assert "4 right digit(s), 1 in the right spot" in out, out
     assert "FLAG CAPTURED! EASYCTF{jordan-4213}  (2 guesses, +90 points)" in out, out
-    wait_for(lambda: easyctf.ask("127.0.0.1", "CAPTURE alex jordan 2 EASYCTF{jordan-4213}") == ["ERR already counted"])
+    # session() returns once the server hangs up, which is after it reported the capture.
+    assert easyctf.ask("127.0.0.1", "CAPTURE alex jordan 2 EASYCTF{jordan-4213}") == ["ERR already counted"]
 
     assert "You already captured this flag." in session("alex")
     assert "You can't attack yourself" in session("jordan")
@@ -68,6 +76,14 @@ try:
     out = play("1\n1234\n4213\n", NAME="priya")  # list shows jordan, alex; pick jordan
     assert "1) jordan" in out and "2) alex" in out, out
     assert "FLAG CAPTURED! EASYCTF{jordan-4213}" in out and "name>" not in out, out
+
+    # Beginner typos: a port copied from the nc example, a mangled IP. No tracebacks.
+    out = play("1234\n4213\n", "127.0.0.1", "9000", NAME="lee")
+    assert "FLAG CAPTURED!" in out and "Traceback" not in out, out
+    out = play("", "192.168..23", NAME="lee")
+    assert "Can't reach 192.168..23" in out and "Traceback" not in out, out
+    out = play("", NAME="lee", SCOREBOARD="192.168..10")
+    assert "Can't reach the scoreboard" in out and "Traceback" not in out, out
 
     out = session("sam", *["0000"] * 10)
     assert out.count("right digit(s)") == 10 and "cooling down for 30s" in out, out
@@ -80,21 +96,23 @@ log = server.communicate()[0]
 board.communicate()
 assert "alex cracked your flag in 2 guesses!" in log, log
 
-# A defender replacing their container mid-game resets the connection: play should say so, not crash.
+# The defender's flag vanishes mid-game (they replaced their container): play should say so.
 fake = socket.create_server(("", easyctf.FLAG_PORT))
 
 
-def reset_after_first_guess():
+def hang_up_after_first_guess(reset):
     conn, _ = fake.accept()
     conn.recv(100)  # name
     conn.sendall(b"guess> ")
     conn.recv(100)  # first guess
-    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-    conn.close()  # sends a reset, like a killed container
+    if reset:
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    conn.close()
 
 
-threading.Thread(target=reset_after_first_guess, daemon=True).start()
-out = play("1234\n5678\n", "127.0.0.1", NAME="priya")
-assert "Lost the connection" in out and "Traceback" not in out, out
+for reset in (False, True):  # a normal close, then a connection reset
+    threading.Thread(target=hang_up_after_first_guess, args=(reset,), daemon=True).start()
+    out = play("1234\n5678\n", "127.0.0.1", NAME="priya")
+    assert "Lost the connection" in out and "Traceback" not in out, (reset, out)
 fake.close()
 print("smoke OK")

@@ -204,7 +204,13 @@ Reusing an old code doesn't help you: anyone who cracked it before won't score a
 
 ## For the maintainer
 
-- Pushing to `main` runs the tests and publishes `ghcr.io/ikea48/easyctf:latest` (see `.github/workflows/publish.yml`).
+- Pushing to `main` runs the tests and publishes `ghcr.io/ikea48/easyctf:latest` (see `.github/workflows/publish.yml`). Pull requests run the same tests and build the image without publishing.
+- **Before the first club night, do a real run on the VMs.** The automated tests run on one machine without Docker, so these steps are the only check of the real network:
+  1. Start the scoreboard on VM 1.
+  2. Start flags on VMs 2 and 3.
+  3. Check both appear on the board with their real `192.168…` addresses, not `172.17…`.
+  4. Crack VM 3's flag from VM 2 with `play`, and check the board gives the points.
+  5. Type 10 wrong guesses and check you get the cooldown.
 - **One-time step after the first publish:** GitHub keeps new packages private. Go to your GitHub profile, then **Packages**, then **easyctf**, then **Package settings**, then **Change visibility**, and choose **Public**. Until you do, `docker pull` fails for students.
 - Tests: `python3 easyctf.py selftest` checks the game rules. `python3 smoke_test.py` plays a real game over the network on one machine (needs ports 9000 and 9100 free).
 - All the game code is in `easyctf.py`.
