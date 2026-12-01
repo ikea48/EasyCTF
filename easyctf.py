@@ -256,20 +256,23 @@ def play(ip=None):
         return f"Can't reach {ip}:{FLAG_PORT} - is their container running with -p 9000:9000?"
     with sock:
         sock.settimeout(None)
-        sock.sendall(f"{me}\n".encode())  # answers the name> prompt for you
-        incoming = sock.makefile(encoding="utf-8", errors="replace", newline="")
-        buf = ""
-        while ch := incoming.read(1):
-            buf += ch
-            if buf == "name> ":
-                buf = ""
-            elif buf == "guess> ":
-                sock.sendall(f"{input(buf)}\n".encode())
-                buf = ""
-            elif ch == "\n":
-                print(buf, end="")
-                buf = ""
-        print(buf, end="")
+        try:
+            sock.sendall(f"{me}\n".encode())  # answers the name> prompt for you
+            incoming = sock.makefile(encoding="utf-8", errors="replace", newline="")
+            buf = ""
+            while ch := incoming.read(1):
+                buf += ch
+                if buf == "name> ":
+                    buf = ""
+                elif buf == "guess> ":
+                    sock.sendall(f"{input(buf)}\n".encode())
+                    buf = ""
+                elif ch == "\n":
+                    print(buf, end="")
+                    buf = ""
+            print(buf, end="")
+        except OSError:  # e.g. they replaced their container mid-game
+            return "\nLost the connection - they may have restarted their flag. Run play again."
 
 
 def selftest():

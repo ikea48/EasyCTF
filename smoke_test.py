@@ -1,8 +1,10 @@
 """End-to-end check on one machine, no Docker: python smoke_test.py (needs ports 9000/9100 free)."""
 import os
 import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 
 import easyctf
@@ -75,5 +77,24 @@ finally:
     server.terminate()
 
 log = server.communicate()[0]
+board.communicate()
 assert "alex cracked your flag in 2 guesses!" in log, log
+
+# A defender replacing their container mid-game resets the connection: play should say so, not crash.
+fake = socket.create_server(("", easyctf.FLAG_PORT))
+
+
+def reset_after_first_guess():
+    conn, _ = fake.accept()
+    conn.recv(100)  # name
+    conn.sendall(b"guess> ")
+    conn.recv(100)  # first guess
+    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    conn.close()  # sends a reset, like a killed container
+
+
+threading.Thread(target=reset_after_first_guess, daemon=True).start()
+out = play("1234\n5678\n", "127.0.0.1", NAME="priya")
+assert "Lost the connection" in out and "Traceback" not in out, out
+fake.close()
 print("smoke OK")
