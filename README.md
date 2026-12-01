@@ -208,6 +208,7 @@ Reusing an old code doesn't help you: anyone who cracked it before won't score a
 
 | Problem | Fix |
 |---|---|
+| `apt update` says `'file:/cdrom ...' no longer has a Release file` | The VM still lists its install disc as a package source. `setup.sh` switches this off for you. By hand: `sudo sed -i '/cdrom/s/^deb/# deb/' /etc/apt/sources.list`, or add `Enabled: no` under the `URIs: file:/cdrom` block in the file under `/etc/apt/sources.list.d/` that `grep -l cdrom /etc/apt/sources.list.d/*` names. |
 | `permission denied ... docker.sock` | Run `newgrp docker`, or log out and back in (Step 1). |
 | Your container isn't in `docker ps` | It stopped. Run `docker ps -a` to see stopped ones too, then `docker logs easyctf` to see why (you pressed `Ctrl-C`, or your name is already taken). Then `docker rm easyctf` and run again. |
 | It didn't ask any questions | You left out `-it`. Run `docker rm -f easyctf` and try again with `docker run -it ...`. |
