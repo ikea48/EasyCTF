@@ -1,11 +1,14 @@
-"""End-to-end check on one machine, no Docker: python smoke_test.py (needs ports 9000/9100 free)."""
+"""End-to-end check on one machine, no Docker: python smoke_test.py (needs ports 8080/9000/9100 free)."""
 import os
+import pty
+import select
 import socket
 import struct
 import subprocess
 import sys
 import threading
 import time
+import urllib.request
 
 import easyctf
 
@@ -69,6 +72,10 @@ try:
     # session() returns once the server hangs up, which is after it reported the capture.
     assert easyctf.ask("127.0.0.1", "CAPTURE alex jordan 2 EASYCTF{jordan-4213}") == ["ERR already counted"]
 
+    web = urllib.request.urlopen(f"http://127.0.0.1:{easyctf.WEB_PORT}/board").read().decode()
+    assert "<td>alex</td>" in web and "alex cracked jordan&#x27;s flag in 2 guesses (+90)" in web, web
+    assert "fetch(" in urllib.request.urlopen(f"http://127.0.0.1:{easyctf.WEB_PORT}/").read().decode()
+
     assert "You already captured this flag." in session("alex")
     assert "You can't attack yourself" in session("jordan")
     assert "Names are" in session("Bad Name!")
@@ -103,6 +110,20 @@ finally:
 log = server.communicate()[0]
 board.communicate()
 assert "alex cracked your flag in 2 guesses!" in log, log
+
+# `docker run -it` with no -e: the flag server asks, re-asking after bad answers.
+master, slave = pty.openpty()
+bare = {k: v for k, v in ENV.items() if k not in ("NAME", "SECRET", "SCOREBOARD")}
+asked = subprocess.Popen([sys.executable, os.path.join(HERE, "easyctf.py")], env=bare, stdin=slave, stdout=slave, stderr=slave)
+os.write(master, b"Bad Name!\nKim\n12\n4321\n\n127.0.0.1\n")
+out = ""
+while "listening" not in out and select.select([master], [], [], 5)[0]:
+    out += os.read(master, 4096).decode()
+asked.terminate()
+asked.wait()
+assert out.count("1-12 characters") == 1 and out.count("Exactly 4 digits") == 1 and "Type the host's IP" in out, out
+assert "All set, kim!" in out and "Ctrl-P then Ctrl-Q" in out and "flag server for 'kim'" in out, out
+assert open(easyctf.SAVED).read() == "kim 127.0.0.1"
 
 # The defender's flag vanishes mid-game (they replaced their container): play should say so.
 fake = socket.create_server(("", easyctf.FLAG_PORT))

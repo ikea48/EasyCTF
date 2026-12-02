@@ -15,8 +15,8 @@ RUN chmod +x /usr/local/bin/easyctf \
  && ln -s easyctf /usr/local/bin/scoreboard \
  && easyctf selftest
 
-# 9000 = your flag, 9100 = the scoreboard. Publish them with -p when you run.
-EXPOSE 9000 9100
+# 9000 = your flag, 9100 = the scoreboard, 8080 = its web page. Publish them with -p when you run.
+EXPOSE 9000 9100 8080
 
 # `docker stop` sends Ctrl-C, which the game exits on cleanly.
 STOPSIGNAL SIGINT
