@@ -3,7 +3,7 @@
 
 One script, several jobs (the Docker image links `play` and `scoreboard` to it):
   easyctf              run your flag server (the container's default)
-  play [ip]            attack someone's flag
+  play [ip]            the game window: attack a flag, change your code
   scoreboard           the host's live scoreboard
   easyctf selftest     quick sanity check
 """
@@ -14,6 +14,8 @@ import shutil
 import socket
 import socketserver
 import sys
+import tempfile
+import textwrap
 import threading
 import time
 from collections import Counter
@@ -24,6 +26,9 @@ ONLINE_FOR = 45  # seconds since last heartbeat that still counts as online
 HEARTBEAT = 15
 MAX_WRONG = 10  # wrong guesses per connection before the cooldown
 COOLDOWN = 30
+SECRET_FILE = os.path.join(tempfile.gettempdir(), "easyctf-secret")  # play's "change my code" rewrites it
+CRACKED_FILE = os.path.join(tempfile.gettempdir(), "easyctf-cracked")  # "<code> <who cracked it>...", for play's menu
+WIDTH = 64  # play's window
 
 
 def hint(secret, guess):
@@ -43,6 +48,26 @@ def valid_name(s):
 
 def valid_secret(s):
     return re.fullmatch(r"[0-9]{4}", s) is not None  # not \d: that accepts any Unicode digit
+
+
+def read_words(path):
+    try:
+        with open(path) as f:
+            return f.read().split()
+    except OSError:
+        return []
+
+
+def read_secret():
+    """The code of the flag server running here, or None if there isn't one."""
+    s = " ".join(read_words(SECRET_FILE))
+    return s if valid_secret(s) else None
+
+
+def cracked_by(code):
+    """Who has cracked this code. A list saved for an older code doesn't count."""
+    words = read_words(CRACKED_FILE)
+    return words[1:] if words[:1] == [code] else []
 
 
 class Scoreboard:
@@ -158,11 +183,22 @@ def server():
         return "NAME must be 1-12 characters: a-z, 0-9, _ or -    e.g.  -e NAME=alex"
     if not valid_secret(secret):
         return "SECRET must be exactly 4 digits    e.g.  -e SECRET=4213"
-    flag = f"EASYCTF{{{name}-{secret}}}"
+    with open(SECRET_FILE, "w") as f:  # from here on, play can change it
+        f.write(secret)
     lock = threading.Lock()
     tries = Counter()  # attacker -> guesses so far (survives reconnects)
     captured = set()  # attackers who already have this flag
     cooldown = {}  # ip -> time they may reconnect
+
+    def current():
+        """The code right now (hold the lock). A new one from play starts everyone over."""
+        nonlocal secret
+        new = read_secret() or secret
+        if new != secret:
+            secret = new
+            tries.clear()
+            captured.clear()
+        return secret
 
     def handle(ip, rfile, wfile):
         def say(text, end="\n"):
@@ -180,8 +216,10 @@ def server():
             return say("Names are 1-12 characters: a-z, 0-9, _ or -")
         if attacker == name:
             return say("You can't attack yourself!")
-        if attacker in captured:
-            return say("You already captured this flag.")
+        with lock:
+            current()
+            if attacker in captured:
+                return say("You already captured this flag.")
         wrong = 0
         while True:
             say("guess> ", end="")
@@ -193,13 +231,17 @@ def server():
                 say("  Enter exactly 4 digits.")
                 continue
             with lock:
+                code = current()
                 if attacker in captured:  # cracked it on another connection meanwhile
                     return say("You already captured this flag.")
                 tries[attacker] += 1
                 n = tries[attacker]
-                if guess == secret:
+                if guess == code:
                     captured.add(attacker)
-            if guess == secret:
+                    with open(CRACKED_FILE, "w") as f:
+                        f.write(" ".join([code, *sorted(captured)]))
+            if guess == code:
+                flag = f"EASYCTF{{{name}-{code}}}"
                 say(f"  FLAG CAPTURED! {flag}  ({n} guesses, +{points(n)} points)")
                 print(f"{attacker} cracked your flag in {n} guesses!", flush=True)
                 if board:
@@ -210,7 +252,7 @@ def server():
                     if reply != ["OK"]:
                         print(f"  (not scored: {' '.join(reply)})", flush=True)
                 return
-            right, spot = hint(secret, guess)
+            right, spot = hint(code, guess)
             say(f"  {right} right digit(s), {spot} in the right spot")
             wrong += 1
             if wrong >= MAX_WRONG:
@@ -241,6 +283,30 @@ def server():
     serve(FLAG_PORT, handle, timeout=600)
 
 
+def window(title, body, prompt, one_key=False):
+    """Repaint the whole terminal as one fixed menu window, like a Windows batch script, and read the answer."""
+    cols, rows = shutil.get_terminal_size()
+    pad = " " * max(0, (cols - WIDTH) // 2)
+    rule = "_" * WIDTH
+    body = ["    " + line for line in body[-max(1, rows - 9):]]  # a long game keeps its newest lines
+    screen = ["", rule, "", title.center(WIDTH).rstrip(), rule, "", *body, rule, ""]
+    print("\033[2J\033[H" + "\n".join(pad + line for line in screen))
+    if not one_key:
+        return input(pad + prompt).strip()
+    print(pad + prompt, end="", flush=True)
+    if os.name == "nt" or not sys.stdin.isatty():
+        return input().strip()[:1]  # tests pipe their keys in as lines
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)  # one keypress, no Enter
+        return os.read(fd, 8).decode("utf-8", "replace")[:1]  # 8: an arrow key's escape code is one press
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
 def play(ip=None, *_):  # ignores a port typed after the IP, as in `nc <ip> 9000`
     try:
         import readline  # noqa: F401  arrow keys and history for input()
@@ -248,28 +314,14 @@ def play(ip=None, *_):  # ignores a port typed after the IP, as in `nc <ip> 9000
         pass  # not on Windows
     me = os.environ.get("NAME", "").strip().lower()
     board = os.environ.get("SCOREBOARD", "").strip()
-    if not ip:
-        if not board:
-            return "No SCOREBOARD set. Use:  play <ip>"
-        try:
-            lines = ask(board, "LIST")
-        except OSError:
-            return f"Can't reach the scoreboard at {board}."
-        players = [p for p in (line.split() for line in lines) if len(p) == 2 and p[0] != me]
-        if not players:
-            return "Nobody else is online yet - try again in a minute."
-        for i, (who, addr) in enumerate(players, 1):
-            print(f"  {i}) {who:<12} {addr}")
-        choice = input("Attack who? ").strip()
-        if not choice.isdigit() or not 1 <= int(choice) <= len(players):
-            return "Pick one of the numbers."
-        ip = players[int(choice) - 1][1]
-    try:
-        sock = connect(ip, FLAG_PORT)
-    except OSError:
-        return f"Can't reach {ip}:{FLAG_PORT} - is their container running with -p 9000:9000?"
-    with sock:
-        sock.settimeout(None)
+    title = f"EASYCTF  -  {me or 'no NAME set'}"
+
+    def back(top, lines):
+        window(top, lines, "Press any key to go back to the menu...", one_key=True)
+
+    def relay(sock, top):
+        """Play one game over sock, redrawing the window at every guess. Returns the transcript."""
+        lines = []
         try:
             sock.sendall(f"{me}\n".encode())  # answers the name> prompt for you
             incoming = sock.makefile(encoding="utf-8", errors="replace", newline="")
@@ -279,16 +331,85 @@ def play(ip=None, *_):  # ignores a port typed after the IP, as in `nc <ip> 9000
                 if buf == "name> ":
                     buf = ""
                 elif buf == "guess> ":
-                    sock.sendall(f"{input(buf)}\n".encode())
+                    guess = window(top, lines, buf)
+                    lines.append(buf + guess)
+                    sock.sendall(f"{guess}\n".encode())
                     buf, waiting = "", True
                 elif ch == "\n":
-                    print(buf, end="")
+                    lines.append(buf.rstrip())
                     buf = ""
-            print(buf, end="")
             if waiting:  # the server hung up on a guess instead of answering it
                 raise ConnectionError
         except OSError:  # e.g. they replaced their container mid-game
-            return "\nLost the connection - they may have restarted their flag. Run play again."
+            lines += ["", "Lost the connection - they may have restarted their flag."]
+        except KeyboardInterrupt:  # Ctrl-C leaves the game, not the window
+            lines += ["", "You left the game."]
+        return lines
+
+    def attack(ip, who=None):
+        top = f"{title}  vs  {who or ip}"
+        try:
+            sock = connect(ip, FLAG_PORT)
+        except OSError:
+            return back(top, [f"Can't reach {ip}:{FLAG_PORT} - is their container running with -p 9000:9000?"])
+        with sock:
+            sock.settimeout(None)
+            back(top, relay(sock, top))
+
+    def pick():
+        players, note = [], []
+        if not board:
+            note = ["No SCOREBOARD set, so there's no list of players."]
+        else:
+            try:
+                players = [p for p in (line.split() for line in ask(board, "LIST")) if len(p) == 2 and p[0] != me]
+            except OSError:
+                note = [f"Can't reach the scoreboard at {board}."]
+            if not players and not note:
+                note = ["Nobody else is online yet - try again in a minute."]
+        cells = [f"{f'[{i}]':>4} {who:<12}" for i, (who, _) in enumerate(players, 1)]
+        body = note + [" ".join(cells[i:i + 3]) for i in range(0, len(cells), 3)]
+        body += ["", "Type a number or an IP address, or just Enter to go back."]
+        while choice := window(title, body, "Attack who? "):  # a number off the list asks again
+            if not choice.isdigit():
+                return attack(choice.split()[0])  # drops a port typed after it
+            if 1 <= int(choice) <= len(players):
+                who, addr = players[int(choice) - 1]
+                return attack(addr, who)
+
+    def change_code():
+        if not (code := read_secret()):
+            return back(title, ["No flag server runs here, so there's no code to change.",
+                                "Open play inside your flag container:  docker exec -it easyctf play"])
+        new = window(title, [f"Your code is {code}.", "", "Type a new 4-digit code, or just Enter to keep it."], "New code: ")
+        if not new:
+            return
+        if not valid_secret(new):
+            return back(title, ["That's not 4 digits, so your code is unchanged."])
+        with open(SECRET_FILE, "w") as f:  # the flag server picks it up on the next guess
+            f.write(new)
+        back(title, [f"Your code is now {new}.", "Everyone can attack you again, even whoever cracked you."])
+
+    print("\033[?1049h", end="")  # the terminal's spare full screen, like vim: the old one comes back on exit
+    try:
+        if ip:
+            attack(ip)
+        while True:
+            code = read_secret()
+            menu = [f"Your code:   {code or 'no flag server runs here'}"]
+            if code:
+                menu += textwrap.wrap(", ".join(cracked_by(code)) or "nobody yet", WIDTH - 4,
+                                      initial_indent="Cracked by:  ", subsequent_indent=" " * 13)
+            menu += ["", "[1] Attack a player", "[2] Change my code", "", "[0] Exit"]
+            match window(title, menu, "Choose a menu option using your keyboard [1,2,0] : ", one_key=True):
+                case "1":
+                    pick()
+                case "2":
+                    change_code()
+                case "0":
+                    return
+    finally:
+        print("\033[?1049l", end="", flush=True)
 
 
 def selftest():

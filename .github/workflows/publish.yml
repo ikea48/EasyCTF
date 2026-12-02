@@ -18,8 +18,8 @@ jobs:
       - run: python3 smoke_test.py
       # The same Docker commands students learn: build, run, log in, push.
       - run: docker build -t ghcr.io/ikea48/easyctf:latest .
-      # The `play` link inside the image works (it complains there's no SCOREBOARD).
-      - run: docker run --rm ghcr.io/ikea48/easyctf:latest play 2>&1 | grep "No SCOREBOARD set"
+      # The `play` link inside the image works (it shows the menu).
+      - run: docker run --rm ghcr.io/ikea48/easyctf:latest play 2>&1 | grep "Change my code"
       - if: github.event_name != 'pull_request'
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - if: github.event_name != 'pull_request'

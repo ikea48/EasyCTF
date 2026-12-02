@@ -22,7 +22,7 @@ The real point is learning Docker: installing it, getting an image, and running,
 - Crack it and you get their flag: `EASYCTF{jordan-4213}`.
 - **Points:** fewer guesses means more points. 1 guess = 100, 6 guesses = 50, 10 or more = 10.
 - **No spamming:** after 10 wrong guesses in a row you get kicked and have to wait 30 seconds before you can try that player again. Your guess count keeps going, so spamming only costs you points.
-- **Got cracked?** Change your code (see [Got cracked?](#got-cracked-change-your-code)). Everyone can then earn points from you again, including the person who just cracked you.
+- **Got cracked?** Change your code from the game menu (see [Got cracked?](#got-cracked-change-your-code)). Everyone can then earn points from you again, including the person who just cracked you.
 
 ---
 
@@ -139,15 +139,24 @@ docker logs easyctf
 ```bash
 docker exec -it easyctf play
 ```
-`docker exec` runs a command *inside* a container that's already running. `-it` makes it interactive so you can type. `play` shows everyone who's online. Pick a number and start guessing.
+`docker exec` runs a command *inside* a container that's already running. `-it` makes it interactive so you can type. `play` opens the game window, which fills your terminal:
 
-You can also attack someone directly by their IP:
+```
+  [1] Attack a player
+  [2] Change my code
+
+  [0] Exit
+```
+
+Press a number key to choose. **Attack a player** shows everyone who's online: type their number (or an IP address) and press Enter, then start guessing.
+
+You can also go straight to attacking someone by their IP:
 
 ```bash
 docker exec -it easyctf play 192.168.1.23
 ```
 
-To quit a game, press `Ctrl-C`.
+To give up on a game, press `Ctrl-C`. That takes you back to the menu. Press `0` to close the window.
 
 Want to see what's really going on? The game is plain text, so you can connect with netcat too: `nc 192.168.1.23 9000`.
 
@@ -155,17 +164,11 @@ Want to see what's really going on? The game is plain text, so you can connect w
 
 ## Got cracked? Change your code
 
-The only way to change your code is to replace your container:
-
-```bash
-docker rm -f easyctf
-docker run -d --name easyctf -p 9000:9000 -e NAME=alex -e SECRET=8051 -e SCOREBOARD=192.168.1.10 easyctf
-```
-`docker rm -f` stops and deletes the container (`-f` = force, even while it's running). Then you run a fresh one with a new `SECRET`.
-
-Tip: press the **up arrow** to bring back your last `docker run` command, then just edit the code.
+The game menu shows who has cracked your current code (so does `docker logs easyctf`). To pick a new code, open the game window, press `2` (**Change my code**), and type a new 4-digit code. Your container keeps running; the new code takes effect straight away.
 
 Reusing an old code doesn't help you: anyone who cracked it before won't score again, but they already know it!
+
+If your container is ever restarted, your code goes back to the `SECRET` you started it with. Change it again from the menu.
 
 ---
 
@@ -211,6 +214,7 @@ Reusing an old code doesn't help you: anyone who cracked it before won't score a
   3. Check both appear on the board with their real `192.168…` addresses, not `172.17…`.
   4. Crack VM 3's flag from VM 2 with `play`, and check the board gives the points.
   5. Type 10 wrong guesses and check you get the cooldown.
+  6. On VM 3, open `play`, press `2` and change the code (this checks the menu keys on a real terminal). Crack the new code from VM 2 and check the board gives points again.
 - The published image copies this repo's visibility, so while the repo is public, students can `docker pull` it without logging in. If `docker pull` ever says "denied", open your GitHub profile, go to **Packages** → **easyctf** → **Package settings** → **Change visibility**, and choose **Public**.
 - Tests: `python3 easyctf.py selftest` checks the game rules. `python3 smoke_test.py` plays a real game over the network on one machine (needs ports 9000 and 9100 free).
 - All the game code is in `easyctf.py`.

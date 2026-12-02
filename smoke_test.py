@@ -73,8 +73,8 @@ try:
     assert "You can't attack yourself" in session("jordan")
     assert "Names are" in session("Bad Name!")
 
-    out = play("1\n1234\n4213\n", NAME="priya")  # list shows jordan, alex; pick jordan
-    assert "1) jordan" in out and "2) alex" in out, out
+    out = play("1\n1\n1234\n4213\n", NAME="priya")  # menu: attack; list shows jordan, alex; pick jordan
+    assert "[1] jordan" in out and "[2] alex" in out, out
     assert "FLAG CAPTURED! EASYCTF{jordan-4213}" in out and "name>" not in out, out
 
     # Beginner typos: a port copied from the nc example, a mangled IP. No tracebacks.
@@ -82,8 +82,16 @@ try:
     assert "FLAG CAPTURED!" in out and "Traceback" not in out, out
     out = play("", "192.168..23", NAME="lee")
     assert "Can't reach 192.168..23" in out and "Traceback" not in out, out
-    out = play("", NAME="lee", SCOREBOARD="192.168..10")
+    out = play("1\n", NAME="lee", SCOREBOARD="192.168..10")
     assert "Can't reach the scoreboard" in out and "Traceback" not in out, out
+
+    # Got cracked? Change the code from play's menu, same container: everyone can score again.
+    out = play("2\n8051\n\n", NAME="jordan")  # change the code, then any key back to the menu
+    assert "Cracked by:  alex, lee, priya" in out, out  # the menu before the change
+    assert "Your code is now 8051." in out and "Cracked by:  nobody yet" in out, out
+    out = session("alex", "4213", "8051")
+    assert "FLAG CAPTURED! EASYCTF{jordan-8051}  (2 guesses, +90 points)" in out, out
+    assert easyctf.ask("127.0.0.1", "CAPTURE alex jordan 2 EASYCTF{jordan-8051}") == ["ERR already counted"]
 
     out = session("sam", *["0000"] * 10)
     assert out.count("right digit(s)") == 10 and "cooling down for 30s" in out, out
