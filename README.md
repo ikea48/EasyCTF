@@ -4,7 +4,7 @@ A capture-the-flag game you play over the club network from your terminal.
 
 Everyone runs the game in a **Docker container** on their own VM and picks a secret 4-digit code. That code is your flag. You defend it while you try to crack everyone else's. The host runs a live scoreboard.
 
-The real point is learning Docker: installing it, getting an image, and running, checking, and replacing containers. Each step below explains what its commands do and why.
+The real point is learning Docker: installing it, getting an image, running containers, checking on them, and working inside them. Each step below explains what its commands do and why.
 
 ---
 
